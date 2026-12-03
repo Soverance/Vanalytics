@@ -12,6 +12,7 @@
 #
 # Secrets: ACR_USERNAME, ACR_PASSWORD, VM_HOST (public address, the tunnel's
 #          endpoint), VM_WG_PRIVATE_KEY (this pipeline's tunnel key),
+#          VM_WG_PRESHARED_KEY (its preshared key with the VM),
 #          VM_HOST_KEY (the VM's ssh host key: `ssh-keyscan` output),
 #          VM_SSH_USER, VM_SSH_KEY,
 #          SQL_CONNECTION_STRING, ADMIN_PASSWORD, JWT_SECRET,
@@ -202,12 +203,20 @@ jobs:
       - name: Open the tunnel to the VM
         env:
           VM_WG_PRIVATE_KEY: ${{ secrets.VM_WG_PRIVATE_KEY }}
+          VM_WG_PRESHARED_KEY: ${{ secrets.VM_WG_PRESHARED_KEY }}
           VM_HOST: ${{ secrets.VM_HOST }}
         run: |
           key=$(printf '%s' "$VM_WG_PRIVATE_KEY" | tr -d ' \r\n')
           if [ "${#key}" -ne 44 ]; then
             # Shape only, never the value.
             echo "::error::Secret VM_WG_PRIVATE_KEY is missing or not a WireGuard key (${#key} characters, expected 44)."
+            exit 1
+          fi
+          # The VM requires it: it keeps recorded deploy traffic sealed even
+          # if Curve25519 is broken later (a quantum computer).
+          psk=$(printf '%s' "$VM_WG_PRESHARED_KEY" | tr -d ' \r\n')
+          if [ "${#psk}" -ne 44 ]; then
+            echo "::error::Secret VM_WG_PRESHARED_KEY is missing or not a WireGuard preshared key (${#psk} characters, expected 44)."
             exit 1
           fi
           if ! command -v wg-quick >/dev/null; then
@@ -223,6 +232,7 @@ jobs:
             printf 'PrivateKey = %s\n' "$key"
             echo '[Peer]'
             echo 'PublicKey = DbfoSy0N6KFbmcFqQGyo1a58uaLGLZTzBPNto9ZJRyo='
+            printf 'PresharedKey = %s\n' "$psk"
             printf 'Endpoint = %s:51821\n' "$VM_HOST"
             echo 'AllowedIPs = 10.98.0.1/32'
             echo 'PersistentKeepalive = 25'
@@ -237,7 +247,7 @@ jobs:
             fi
             sleep 2
           done
-          echo "::error::The tunnel is configured but 10.98.0.1:22 does not answer. Check VM_WG_PRIVATE_KEY against peer ci-vanalytics on the VM, VM_HOST, and the NSG rule Allow-WireGuard-Admin (UDP 51821)."
+          echo "::error::The tunnel is configured but 10.98.0.1:22 does not answer. Check VM_WG_PRIVATE_KEY and VM_WG_PRESHARED_KEY against peer ci-vanalytics on the VM, VM_HOST, and the NSG rule Allow-WireGuard-Admin (UDP 51821)."
           sudo wg show vm latest-handshakes | awk '{ print "Last handshake (unix time, 0 = never): " $2 }'
           exit 1
 
